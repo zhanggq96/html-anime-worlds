@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Silverheart Tree</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#173b39}canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+#controls{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);white-space:nowrap;color:#f4f7dc;background:rgba(12,35,33,.64);border:1px solid rgba(220,242,199,.25);border-radius:24px;padding:10px 18px;font:13px/1.2 system-ui,sans-serif;letter-spacing:.25px;pointer-events:none;backdrop-filter:blur(8px);box-shadow:0 4px 18px #102d3022}
+#notice{position:fixed;inset:0;display:none;place-items:center;color:#f4f7dc;font:16px/1.6 system-ui,sans-serif;text-align:center;padding:30px;background:radial-gradient(ellipse at top,#396954,#102c30)}
+</style>
+</head>
+<body>
+<div id="controls">Drag to look · WASD to move · Q/E down/up</div>
+<div id="notice"></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+(function(){
+"use strict";
+function fail(){document.getElementById('notice').style.display='grid';document.getElementById('notice').textContent='This forest needs WebGL and Three.js. Please check your internet connection and enable hardware acceleration in your browser.';document.getElementById('controls').style.display='none'}
+if(!window.THREE){fail();return}
+const T=THREE, V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), C=c=>new T.Color(c), PI=Math.PI, TAU=PI*2;
+let renderer;
+try{renderer=new T.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'})}catch(e){fail();return}
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.65));renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap;
+renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.13;
+document.body.prepend(renderer.domElement);
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(65,innerWidth/innerHeight,.055,185);
+camera.position.set(0,10,25);camera.rotation.order='YXZ';
+let yaw=0,pitch=-.245;camera.rotation.set(pitch,yaw,0,'YXZ');
+scene.background=C(0xaddfcc);scene.fog=new T.FogExp2(0x83c4ae,.0205);
+let seed=567832;
+function rnd(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296}
+const rand=(a,b)=>a+(b-a)*rnd(),pick=a=>a[Math.floor(rnd()*a.length)],sin=Math.sin,cos=Math.cos;
+const clockUniform={value:0};
+const hemi=new T.HemisphereLight(0xfff6ce,0x508d82,1.75);scene.add(hemi);
+const sun=new T.DirectionalLight(0xffedb4,2.65);sun.position.set(15,33,-9);sun.target.position.set(-3,1,6);scene.add(sun,sun.target);
+sun.castShadow=true;Object.assign(sun.shadow.camera,{left:-28,right:28,top:28,bottom:-28,near:1,far:85});sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.00035;sun.shadow.normalBias=.035;
+const fill=new T.DirectionalLight(0xa6e7ff,.83);fill.position.set(-10,9,15);scene.add(fill);
+function point(x,y,z,c,intensity,range){const l=new T.PointLight(c,intensity,range,1.7);l.position.set(x,y,z);scene.add(l);return l}
+point(-3,1,-3,0x86ffff,38,19);point(6,-8,7,0x76ffff,37,16);point(9,24,-21,0xffed91,80,28);
+const solid=new T.MeshStandardMaterial({vertexColors:true,roughness:.88,side:T.DoubleSide});
+const leafMat=new T.MeshStandardMaterial({vertexColors:true,roughness:.72,side:T.DoubleSide});
+const glowMat=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
+function dapple(mat,amount){
+mat.onBeforeCompile=s=>{
+s.uniforms.uTime=clockUniform;
+s.vertexShader='varying vec3 vDapple;\n'+s.vertexShader.replace('#include <worldpos_vertex>',`#include <worldpos_vertex>
+vec4 dp=vec4(transformed,1.);
+#ifdef USE_INSTANCING
+dp=instanceMatrix*dp;
+#endif
+vDapple=(modelMatrix*dp).xyz;`);
+s.fragmentShader='varying vec3 vDapple;uniform float uTime;\n'+s.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+vec2 pp=vDapple.xz+vDapple.y*vec2(-.47,.28);
+float dap=sin(pp.x*1.42+sin(pp.y*1.2+uTime*.47)*1.9+uTime*.22)+sin(pp.y*2.16-pp.x*.54+uTime*.36)+.66*sin(pp.x*3.34+pp.y*2.83+sin(uTime*.54));
+float shade=smoothstep(-.56,.58,dap);
+diffuseColor.rgb*=mix(vec3(.55,.79,.62),vec3(1.1,1.07,.94),.3+shade*${amount});`);
+};}
+dapple(solid,'.70');dapple(leafMat,'.68');
+const unitSphere=new T.SphereGeometry(1,12,9),unitSmall=new T.SphereGeometry(1,8,6),unitBox=new T.BoxGeometry(1,1,1),unitCylinder=new T.CylinderGeometry(1,1,1,9),unitCone=new T.ConeGeometry(1,1,9),unitRock=new T.DodecahedronGeometry(1,0);
+const batches=new Map(),dummy=new T.Object3D();
+function inst(geo,mat,p,sc,col,rot){
+let key=geo.uuid+mat.uuid,b=batches.get(key);if(!b){b={geo,mat,mats:[],cols:[]};batches.set(key,b)}
+dummy.position.copy(p);dummy.scale.copy(sc);dummy.rotation.set(0,0,0);
+if(rot instanceof T.Quaternion)dummy.quaternion.copy(rot);else if(rot)dummy.rotation.set(rot.x,rot.y,rot.z,'YXZ');
+dummy.updateMatrix();b.mats.push(dummy.matrix.clone());b.cols.push(C(col))
+}
+function ball(p,s,c,mat=solid,rot=null){inst(unitSphere,mat,p,s,c,rot)}
+function dot(p,s,c,mat=solid){inst(unitSmall,mat,p,V(s,s,s),c)}
+function rock(p,s,c,rot){inst(unitRock,solid,p,s,c,rot)}
+function box(p,s,c,rot){inst(unitBox,solid,p,s,c,rot)}
+function rod(a,b,r,c,mat=solid){const d=b.clone().sub(a);if(d.length()<.0001)return;inst(unitCylinder,mat,a.clone().lerp(b,.5),V(r,d.length(),r),c,new T.Quaternion().setFromUnitVectors(V(0,1,0),d.normalize()))}
+function flush(){
+for(const b of batches.values()){let m=new T.InstancedMesh(b.geo,b.mat,b.mats.length);b.mats.forEach((v,i)=>{m.setMatrixAt(i,v);m.setColorAt(i,b.cols[i])});m.castShadow=b.mat!==glowMat;m.receiveShadow=true;m.computeBoundingSphere();scene.add(m)}
+batches.clear()
+}
+const surfaces=new Map();
+function buf(mat){if(!surfaces.has(mat))surfaces.set(mat,{p:[],c:[],i:[]});return surfaces.get(mat)}
+function grid(n,m,fn,mat=solid){
+const b=buf(mat),off=b.p.length/3;
+for(let j=0;j<=m;j++)for(let i=0;i<=n;i++){
+let [v,col]=fn(i/n,j/m,i,j);b.p.push(v.x,v.y,v.z);col=C(col);b.c.push(col.r,col.g,col.b);
+if(i<n&&j<m){let k=off+j*(n+1)+i;b.i.push(k,k+1,k+n+1,k+1,k+n+2,k+n+1)}
+}}
+function flushSurfaces(){
+for(let [mat,b] of surfaces){const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(b.p,3));g.setAttribute('color',new T.Float32BufferAttribute(b.c,3));g.setIndex(b.i);g.computeVertexNormals();let m=new T.Mesh(g,mat);m.castShadow=mat!==glowMat;m.receiveShadow=true;scene.add(m)}surfaces.clear()
+}
+function tube(points,r,col,segments=0,sides=7,mat=solid){
+let path=new T.CatmullRomCurve3(points),n=segments||Math.max(5,points.length*3),frames=path.computeFrenetFrames(n,false),positions=path.getSpacedPoints(n);
+grid(sides,n,(u,t,i,j)=>{let a=u*TAU,rad=typeof r==='function'?r(t):r,p=positions[j].clone().addScaledVector(frames.normals[j],cos(a)*rad).addScaledVector(frames.binormals[j],sin(a)*rad);return [p,C(col).multiplyScalar(.88+.12*cos(a))]},mat)
+}
+function leaf(base,dir,width,col,up=V(0,1,0),bend=.18,vein=false){
+let length=dir.length(),side=new T.Vector3().crossVectors(dir,up).normalize();if(side.lengthSq()<.1)side=V(1,0,0);
+const center=t=>base.clone().addScaledVector(dir,t).addScaledVector(up,sin(t*PI)*length*bend);
+grid(4,7,(s,t)=>{let w=(s*2-1),f=Math.pow(Math.max(0,sin(PI*Math.pow(t,.86))),.74),p=center(t).addScaledVector(side,w*width*f).addScaledVector(up,-Math.abs(w)*width*.34*f);return[p,C(col).multiplyScalar((.72+.36*t)*(1.1-.18*Math.abs(w)))]},leafMat);
+if(vein)tube([base,center(.32),center(.68),center(.98)],t=>width*.035*(1-t*.8),C(col).lerp(C(0xe4f68b),.44),7,4,leafMat)
+}
+function tuft(p,s,n=7){
+let a=rand(0,TAU);for(let i=0;i<n;i++){a+=2.4;let l=s*rand(.62,1.28);leaf(p,V(cos(a)*l,rand(.14,.85)*l,sin(a)*l),l*rand(.13,.26),pick([0x61a844,0x8abe43,0x3c984d,0xaccd4e,0x4d9b51]),V(0,1,0),rand(.12,.35))}
+}
+function polar(a,r,y){return V(sin(a)*r,y,-cos(a)*r)}
+function torus(p,normal,r,thick,c,mat=solid){
+let axis=normal.clone().normalize(),right=new T.Vector3().crossVectors(axis,V(0,1,0)).normalize();if(right.lengthSq()<.1)right=V(1,0,0);
+let up=new T.Vector3().crossVectors(axis,right).normalize();
+grid(18,5,(u,v)=>{let a=u*TAU,b=v*TAU;let out=right.clone().multiplyScalar(cos(a)).addScaledVector(up,sin(a));return[p.clone().addScaledVector(out,r+thick*cos(b)).addScaledVector(axis,thick*sin(b)),c]},mat)
+}
+function disc(p,n,r,c,mat=glowMat){let q=new T.Quaternion().setFromUnitVectors(V(0,0,1),n.clone().normalize());inst(unitSphere,mat,p,V(r,r,.042),c,q)}
+// Deep, fluted heartwood chamber and the high split in the trunk.
+function barkR(a,y){return 33.5+1.8*sin(7*a+y*.052)+1.3*cos(13*a-y*.075)+.7*sin(23*a+.1*y)+.46*cos(47*a+y*.12)+.34*sin(86*a+.07*y)+.04*y}
+function slit(y){return .315+.052*sin(y*.21)+.002*y}
+function openWidth(y){return Math.min(.34,Math.max(0,(y-7)*.014))*(.94+.13*sin(y*.46))}
+for(let section=0;section<2;section++){
+grid(190,62,(u,t)=>{
+let y=-24+83*t,a=section===0?slit(y)+openWidth(y)+(PI-slit(y)-openWidth(y))*u:-PI+(PI+slit(y)-openWidth(y))*u;
+let rad=barkR(a,y),ridge=sin(36*a+y*.09+sin(8*a-y*.061)*2)+.44*sin(106*a+.2*y),c=C(0x42332e).lerp(C(0x996042),.47+.23*ridge);
+c.lerp(C(0x316a50),Math.max(0,.24+.25*sin(9*a+y*.29)+.14*sin(31*a-y*.14)));c.multiplyScalar(.68+.39*t);
+return[polar(a,rad,y),c]})
+}
+for(let i=0;i<87;i++){
+let a=i*TAU/87+rand(-.025,.025);if(a>.04&&a<.72)continue;
+let pts=[];for(let j=0;j<9;j++){let y=-21+j*9.4,b=a+.028*sin(.125*y+i*3);pts.push(polar(b,barkR(b,y)-rand(.15,.7),y))}
+tube(pts,t=>rand(.91,1.05)*(.34+.65*(1-t))*(i%4===0?1.9:.72),pick([0x4b3b30,0x704333,0x543b2c,0x674330,0x3e5540]),30,7)
+}
+for(const sign of [-1,1]){
+let pts=[];for(let i=0;i<18;i++){let y=7+i*3,a=slit(y)+sign*openWidth(y);pts.push(polar(a,barkR(a,y),y))}
+tube(pts,t=>.7+Math.pow(sin(t*PI),2)*.65,0x976443,50,9)
+}
+const skyGeo=new T.SphereGeometry(135,32,20);
+const sky=new T.Mesh(skyGeo,new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms:{},vertexShader:`varying vec3 v;void main(){v=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,fragmentShader:`varying vec3 v;void main(){vec3 d=normalize(v);float h=smoothstep(-.1,.82,d.y);vec3 c=mix(vec3(1.,.92,.59),vec3(.25,.77,1.),h);float g=max(0.,dot(d,normalize(vec3(.35,.65,-1.))));c+=vec3(1.,.8,.32)*pow(g,44.);gl_FragColor=vec4(c,1.);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}` }));scene.add(sky);
+// Great buttress roots grow around the lower lagoon.
+for(let i=0;i<24;i++){
+let a=i*TAU/24+rand(-.07,.07),y=rand(3,21),r=rand(8,19),b=a+rand(-.4,.4);
+let pts=[polar(a,33,y),polar(a+.04,30,y-7),polar(b,25,-5),polar(b+.1,r+5,-10),polar(b-.1,r,-14)];
+tube(pts,t=>(1.3+2.4*sin(PI*t))*(1-.46*t),pick([0x63402e,0x704733,0x543e2f]),24,10);
+for(let k=0;k<3;k++){const p=polar(b+rand(-.15,.15),rand(22,28),rand(-9,-4));tuft(p,rand(1.1,2.6))}
+}
+// Waterfall's ancient stone-and-root aqueduct.
+const fallX=-3.1,fallZ=-5.8,basin=-12.2,lip=20;
+tube([V(-8,24,-34),V(-6,22,-24),V(-4,20,-15),V(-4,19,-9),V(-3,19,-6)],t=>3.9-1.2*t,0x5a4132,30,12);
+for(let s of [-1,1]){
+tube([V(-6+s*3,24,-32),V(-5+s*3,23,-21),V(-4+s*2.5,21,-12),V(-3.2+s*2.5,20,-6)],t=>.9-.37*t,0x785338,20,8)
+}
+for(let i=0;i<38;i++){
+let z=rand(-28,-6),p=V(-4+rand(-3.4,3.4),19.55+(-z-6)*.12,z);
+rock(p,V(rand(.5,1.6),rand(.4,1.1),rand(.8,1.8)),pick([0x48674d,0x6d7554,0x487754,0x788456]));if(i%2===0)tuft(p.clone().add(V(0,.6,0)),rand(.7,2))
+}
+// Wooden spiral promenade.
+function walkY(a){return 3.05+a*2.83+.31*sin(3*a)}
+function walkR(a){return 16.7+1.1*sin(2*a+.4)+.45*sin(5*a)}
+function walkP(a,off=0,h=0){return polar(a,walkR(a)+off,walkY(a)+h)}
+const start=-5.45,end=7.05,steps=334;
+for(let i=0;i<steps;i++){
+let a=start+(end-start)*(i+.5)/steps,p=walkP(a),b=walkP(a+.012),d=b.sub(p),ang=Math.atan2(-d.z,d.x);
+let len=(end-start)/steps*(walkR(a)+.15);
+box(p,V(len+.025,.23,rand(2.95,3.35)),pick([0xb87a44,0xc88b51,0xaa683e,0xc58b57,0xb87d4a]),V(0,ang,.157));
+if(i%4===0){
+for(let side of [-1,1]){
+let foot=walkP(a,side*1.43,0);rod(foot,foot.clone().add(V(0,1.05,0)),.081,0x593d29);
+dot(foot.clone().add(V(0,1.09,0)),.12,0xd9a158);
+if(i%12===0&&side===-1){let top=foot.clone().add(V(0,1.44,0));rod(foot,top,.058,0x56422d);ball(top,V(.16,.235,.16),0xffda72,glowMat);ball(top.clone().add(V(0,.24,0)),V(.21,.09,.21),0x6b4930)}
+}}
+if(i%12===0){let q=walkP(a,1.1,-.35);tube([q,polar(a+.02,21,q.y-1.8),polar(a+.09,27,q.y-2.9),polar(a+.18,32,q.y-8)],t=>.37+t*.8,0x594331,10,7)}
+}
+for(let side of [-1,1])for(let level of [-.24,.6,1.04]){
+let pts=[];for(let i=0;i<=168;i++){let a=start+(end-start)*i/168;pts.push(walkP(a,side*1.39,level+(level>0?.05*sin(i*PI/2):0)))}
+tube(pts,level<0?.17:level>.9?.068:.033,level<0?0x694430:0x956738,420,5)
+}
+// Seed-pod homes, petal shingles, warm round windows and little porches.
+const roofPalette=[0x297961,0x428e5a,0x288277,0xb7553c,0x7c9c3d,0x438b70];
+function house(a,r,y,s,index){
+let center=polar(a,r,y),front=polar(a,-1,0),right=V(cos(a),0,sin(a));
+const local=(x,h,z)=>center.clone().addScaledVector(right,x*s).addScaledVector(front,z*s).add(V(0,h*s,0));
+let wall=pick([0xe3a357,0xe9b76b,0xf1be76,0xcf8849,0xe6aa6d]),roof=roofPalette[index%roofPalette.length];
+let rad=t=>1.72*Math.pow(Math.max(.001,sin(PI*(.075+.88*t))),.49)*(1.07-.22*t);
+grid(36,15,(u,t)=>{let b=TAU*u,w=rad(t)*(1+.047*cos(9*b));return[local(w*sin(b),t*3.55,w*cos(b)),C(wall).multiplyScalar(.83+.12*cos(b*9)+.13*t)]});
+for(let j=0;j<9;j++){
+let b=j*TAU/9,pts=[];for(let k=0;k<=6;k++){let t=k/6,w=rad(t)*1.053;pts.push(local(w*sin(b),3.55*t,w*cos(b)))}
+tube(pts,.044*s,0xa36b37,12,5)
+}
+for(let tier=0;tier<2;tier++){
+let w=tier?1.55:2.12,h=tier?3.58:2.89;
+grid(63,10,(u,t)=>{
+let b=TAU*u+.2*tier,petal=.5+.5*cos(9*b),rr=w*(1-t)**.74*(1+.105*petal);
+let ht=h+t*(tier?1.51:1.33)-.43*petal*(1-t)**3+.11*sin(PI*t);
+return [local(rr*sin(b)+.21*t*t,ht,rr*cos(b)),C(roof).multiplyScalar(.67+.36*petal+.28*t+.12*tier)]
+},leafMat);
+for(let j=0;j<9;j++){
+let b=j*TAU/9+.2*tier,pts=[];
+for(let k=0;k<6;k++){let t=k/5,rr=w*1.105*(1-t)**.74;pts.push(local(rr*sin(b)+.21*t*t,h+t*(tier?1.51:1.33)-.43*(1-t)**3+.11*sin(PI*t),rr*cos(b)))}
+tube(pts,.024*s,C(roof).lerp(C(0xd8ed8b),.37),8,4,leafMat)
+}}
+tube([local(.2,4.9,0),local(.26,5.35,0),local(.65,5.64,.06),local(.81,5.62,.08)],t=>s*(.14-.09*t),0x6b6635,8,6);
+leaf(local(.48,5.5,0),right.clone().multiplyScalar(1.12*s).add(V(0,.25*s,0)),.33*s,0x98c343,V(0,1,0),.2,true);
+for(let b of [-1.27,1.27,-2.44,2.44]){
+let n=front.clone().multiplyScalar(cos(b)).addScaledVector(right,sin(b)),q=local(1.66*sin(b),1.7,1.66*cos(b));let side=V(n.z,0,-n.x);
+disc(q,n,.45*s,0xffdd83);torus(q,n,.45*s,.079*s,0x794829);
+let f=q.clone().addScaledVector(n,.065*s);
+rod(f.clone().addScaledVector(side,-.41*s),f.clone().addScaledVector(side,.41*s),.036*s,0x784b2a);
+rod(f.clone().add(V(0,-.42*s,0)),f.clone().add(V(0,.42*s,0)),.036*s,0x784b2a)
+}
+let door=local(0,.91,1.68),q=new T.Quaternion().setFromUnitVectors(V(0,0,1),front);
+inst(unitSphere,solid,door,V(.55*s,1.01*s,.115*s),0x6d422f,q);
+let arch=[];for(let i=0;i<=12;i++){let b=i*PI/12;arch.push(local(.56*cos(b),.85+sin(b)*1.05,1.78))}
+tube([local(.56,.06,1.78),...arch,local(-.56,.06,1.78)],.069*s,0xe3b369,16,6);
+disc(local(0,1.37,1.816),front,.24*s,0xffdf82);torus(local(0,1.37,1.83),front,.25*s,.035*s,0x382f28);
+dot(local(.33,.78,1.82),.071*s,0xffd770,glowMat);
+for(let k=0;k<2;k++){let p=local((k?1:-1)*.95,1.65,1.55);rod(p.clone().add(V(0,.36*s,0)),p,.05*s,0x65412d);ball(p,V(.15*s,.25*s,.15*s),0xffda71,glowMat)}
+let balcony=local(0,-.09,.3);
+inst(unitCylinder,solid,balcony,V(2.43*s,.29*s,2.43*s),0x9e673d);
+torus(balcony,V(0,1,0),2.5*s,.14*s,0x70442c);
+for(let k=0;k<8;k++){
+let b=rand(.82,5.45),p=local(2.05*sin(b),.02,2.05*cos(b)+.2);
+if(k<5)tuft(p,.63*s,5);
+else{rod(p,p.clone().add(V(0,.72*s,0)),.055*s,0x70492b);dot(p.clone().add(V(0,.75*s,0)),.09*s,0xc58c43)}
+}
+for(let side of [-1,1]){
+tube([local(side*1.6,-.15,1),local(side*1.15,-1.45,-.1),local(side*.6,-2.15,-1.6),polar(a+side*.08,30,y-5)],t=>s*(.16+.69*t),0x634735,13,6)}
+}
+let houseAngles=[-5.14,-4.68,-4.22,-3.74,-3.23,-2.79,-2.29,-1.87,-1.43,-1.02,-.57,-.13,.3,.72,1.15,1.59,2.02,2.49,2.95,3.41,3.91,4.35,4.83,5.32,5.77,6.2,6.64];
+houseAngles.forEach((a,i)=>{let s=rand(.85,1.23);house(a,walkR(a)+2.95*s,walkY(a)+.12,s,i)});
+// Rope footbridges laced between the spirals and tree.
+function bridge(a,b,sag,width){
+const path=t=>a.clone().lerp(b,t).add(V(0,-sin(t*PI)*sag,0));
+let v=b.clone().sub(a),side=V(-v.z,0,v.x).normalize(),n=Math.ceil(v.length()/.48);
+for(let i=0;i<n;i++){
+let t=(i+.5)/n,p=path(t),d=path((i+1)/n).sub(path(i/n)),q=new T.Quaternion().setFromUnitVectors(V(1,0,0),d.clone().normalize());
+inst(unitBox,solid,p,V(d.length()*.94,.13,width),pick([0xb17a4e,0xc78850,0x99643b]),q);
+if(i%4===0)for(let k of [-1,1]){let bottom=p.clone().addScaledVector(side,k*width*.47);rod(bottom,bottom.clone().add(V(0,.92,0)),.045,0x674327)}
+}
+for(let k of [-1,1])for(let h of [-.12,.88]){
+let pts=[];for(let i=0;i<=12;i++)pts.push(path(i/12).addScaledVector(side,k*width*.47).add(V(0,h,0)));
+tube(pts,h>0?.049:.085,0x80542f,24,5)}
+}
+bridge(walkP(-1.18,-1),V(-6.6,-1.65,-4.2),1.2,1.65);
+bridge(walkP(.91,-1),V(5,3.5,4),1.38,1.55);
+bridge(V(5,3.5,4),V(-6.6,-1.65,-4.2),1.3,1.55);
+function island(x,y,z,r){
+let p=V(x,y,z);rock(p.clone().add(V(0,-1.4,0)),V(r,2.15,r*.87),0x55483a);
+ball(p.clone().add(V(0,-.2,0)),V(r,.52,r*.9),0x518845);
+for(let i=0;i<14;i++){let a=rnd()*TAU;tuft(p.clone().add(V(cos(a)*r*.81,.07,sin(a)*r*.76)),rand(.42,1.05),5)}
+tube([p.clone().add(V(0,-.8,0)),V(x+1,y-5,z-1),V(x+2,-12,z+3)],t=>r*(.45+.3*t),0x634633,16,9)
+}
+island(5,3.25,4,2.35);island(-6.6,-1.95,-4.2,2.6);
+// Luminous streams of silver and foam.
+const waterMat=new T.ShaderMaterial({
+uniforms:{uTime:clockUniform},side:T.DoubleSide,transparent:true,depthWrite:false,
+vertexShader:`uniform float uTime;varying vec2 v;varying vec3 wp;void main(){v=uv;vec3 p=position;
+p.x+=.065*sin(p.y*1.1+uTime*2.6+p.x*3.);p.z+=.09*sin(p.y*.76+uTime*2.+p.x*2.);
+wp=(modelMatrix*vec4(p,1.)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
+fragmentShader:`varying vec2 v;varying vec3 wp;uniform float uTime;
+void main(){float x=v.x*32.;float y=wp.y+uTime*8.;
+float st=sin(x*5.+.6*sin(y*.38+x))+sin(x*11.+.42*sin(y*.7))+sin(x*2.3+y*.09);
+float gleam=pow(max(0.,sin(x*3.6+sin(y*.28+x*.34))),8.)*(.6+.4*sin(y*1.6+x));
+float f=.48+.122*st+.48*gleam;
+vec3 c=mix(vec3(.13,.57,.63),vec3(.87,1.,1.),clamp(f,0.,1.));
+c+=vec3(.5,.75,.82)*gleam;c+=.14*pow(1.-v.y,4.);
+gl_FragColor=vec4(c,.68+.24*f);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}`});
+for(let j=0;j<3;j++){
+let g=new T.PlaneGeometry(1,1,30,56),pos=g.attributes.position;
+for(let i=0;i<pos.count;i++){
+let u=g.attributes.uv.getX(i),v=g.attributes.uv.getY(i),a=(u-.5)*2.7+j*2.09;
+let w=1.65+.31*sin(v*9)+.45*(1-v)**5;
+let x=fallX+sin(a)*w+.17*sin(v*8),y=basin+v*(lip-basin),z=fallZ+cos(a)*w-.75*v**15;
+pos.setXYZ(i,x,y,z)}
+g.computeVertexNormals();let m=new T.Mesh(g,waterMat);m.renderOrder=3;scene.add(m)
+}
+for(let i=0;i<37;i++){
+let a=rand(0,TAU),w=rand(1.54,2.06),pts=[];
+for(let j=0;j<=12;j++){let t=j/12;pts.push(V(fallX+sin(a)*(w+.27*sin(t*8))+.14*sin(8*t),basin+t*(lip-basin),fallZ+cos(a)*(w+.27*sin(t*8))-.75*t**15))}
+tube(pts,rand(.009,.036),pick([0xcbffff,0xb7f6f0,0xeeffff]),33,4,glowMat)
+}
+const poolMat=new T.ShaderMaterial({uniforms:{uTime:clockUniform},side:T.DoubleSide,
+vertexShader:`varying vec3 v;uniform float uTime;void main(){vec3 p=position;p.z+=.067*sin(p.x*1.4+uTime)+.047*cos(p.y*2.3-uTime);v=(modelMatrix*vec4(p,1.)).xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
+fragmentShader:`varying vec3 v;uniform float uTime;void main(){
+vec2 p=v.xz;float r=length(p-vec2(-3.1,-5.8));float a=sin(r*4.-uTime*3.+sin(p.x*.84+p.y*.92))*.5+.5;
+float b=sin(p.y*4.+sin(p.x*2.+uTime)+sin(p.y*2.-uTime*.7));float g=pow(a,13.)*(.48+.32*b);
+vec3 c=mix(vec3(.027,.24,.23),vec3(.09,.64,.62),.8*smoothstep(26.,0.,r)+.15*b);c+=vec3(.33,.62,.54)*g;c+=vec3(.33,.5,.47)*smoothstep(5.,1.,r);
+gl_FragColor=vec4(c,1.);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}`});
+let pool=new T.Mesh(new T.PlaneGeometry(85,85,110,110),poolMat);pool.rotation.x=-PI/2;pool.position.y=basin;scene.add(pool);
+for(let i=0;i<75;i++){let a=rnd()*TAU,r=rand(1.1,3.8);ball(V(fallX+sin(a)*r,basin+rand(.02,.54),fallZ+cos(a)*r),V(rand(.23,.86),rand(.13,.44),rand(.31,.94)),pick([0xbaf5e6,0xdefdf1,0x86dfd6]),glowMat)}
+for(let i=0;i<89;i++){let a=rand(0,TAU),r=rand(17,32);rock(polar(a,r,basin+rand(-1,.72)),V(rand(.8,3),rand(.6,2),rand(.7,2.5)),pick([0x50674e,0x374e44,0x617155]),V(rand(-.3,.3),a,rand(-.4,.4)))}
+// Root-vault tunnels and mushroom ferry wharf.
+function vault(center,angle,width,height,len){
+let f=V(sin(angle),0,cos(angle)),right=V(cos(angle),0,-sin(angle));
+for(let j=0;j<6;j++){
+let q=center.clone().addScaledVector(f,j*len/5),pts=[];
+for(let i=0;i<=10;i++){let a=i*PI/10;pts.push(q.clone().addScaledVector(right,cos(a)*width).add(V(0,height*sin(a),0)))}
+tube(pts,t=>.66+.25*cos(t*TAU),pick([0x604533,0x795137,0x54402e]),22,8);
+for(let k of [-1,1]){let p=q.clone().addScaledVector(right,k*width*.82).add(V(0,1.25,0));ball(p,V(.16,.29,.16),0xffd36b,glowMat)}
+}
+for(let k of [-1,1])tube([center.clone().addScaledVector(right,k*width),center.clone().addScaledVector(f,len*.5).addScaledVector(right,k*width).add(V(0,.55,0)),center.clone().addScaledVector(f,len).addScaledVector(right,k*width)],.86,0x61412f,14,8)
+}
+vault(V(10,-10.65,10),.65,3,4.2,14);
+vault(V(-12,-10.72,-10),-2.47,3.3,4.6,13);
+for(let i=0;i<35;i++){
+let a=i*.4,p=V(5.5+i*.43,-10.61,6.5+i*.54);box(p,V(4.4,.29,.72),pick([0xab7041,0xb98053,0x93623f]),V(0,.67,0));
+if(i%4===0)for(let s of [-1,1]){let q=p.clone().add(V(s*1.6,0,-s*1.24));rod(q.clone().add(V(0,-2.2,0)),q.clone().add(V(0,.91,0)),.13,0x62472f)}
+}
+function mushroom(p,s,c){
+tube([p,p.clone().add(V(-.13*s,.8*s,0)),p.clone().add(V(.08*s,1.6*s,.05*s))],t=>s*(.33-.15*sin(t*PI)),0xf0d9a0,10,8);
+ball(p.clone().add(V(.08*s,1.55*s,.05*s)),V(1.1*s,.19*s,1.1*s),0xffdfb5);
+grid(24,9,(u,t)=>{let a=u*TAU,r=1.17*Math.cos(t*PI/2)*(1+.035*sin(6*a));return[p.clone().add(V((.08+cos(a)*r)*s,(1.56+.81*sin(t*PI/2)+.045*cos(5*a)*(1-t))*s,(.05+sin(a)*r)*s)),C(c).multiplyScalar(.78+.34*t)]});
+for(let j=0;j<10;j++){let a=j*2.4,r=rand(.16,.94),h=1.56+.81*Math.sqrt(1-r*r/1.37);ball(p.clone().add(V((.08+cos(a)*r)*s,h*s,(.05+sin(a)*r)*s)),V(.12*s,.047*s,.12*s),0xffedb4)}
+}
+for(let i=0;i<34;i++){
+let a=rand(0,TAU),r=rand(17,25),p=polar(a,r,-11.77);
+mushroom(p,rand(.5,2.1),pick([0xda6045,0xd48647,0xaf5867,0xc4804d]))
+}
+mushroom(V(8,-10.55,6.35),2.2,0xcc5045);mushroom(V(10,-10.55,8.5),1.1,0xe99043);
+let ferry=V(1.65,-11.6,6.1);
+ball(ferry,V(2.9,.58,1.35),0x9b5736);ball(ferry.clone().add(V(0,.29,0)),V(2.65,.42,1.17),0xe1b66b);
+for(let i of [-1,1])for(let j of [-1,1])rod(ferry.clone().add(V(i*1.45,.5,j*.78)),ferry.clone().add(V(i*1.4,2.5,j*.78)),.07,0x785137);
+ball(ferry.clone().add(V(0,2.6,0)),V(2.46,.74,1.45),0xac4d47);
+for(let i=0;i<12;i++){let a=i*2.4;ball(ferry.clone().add(V(cos(a)*1.67,3.14,sin(a)*.86)),V(.19,.062,.15),0xfce3a2)}
+// Hanging gardens on the chamber walls.
+for(let i=0;i<105;i++){
+let a=rand(-PI,PI),h=rand(-7,36),r=rand(26,31);if(Math.abs(a-.31)<.29&&h>10)continue;
+let p=polar(a,r,h),q=polar(a+.09,33,h+3);
+tube([q,polar(a+.03,r+1,h+.16),p,polar(a-.09,r-1.7,h+.35)],t=>1.15*(1-t*.79),0x5d4b32,10,7);
+ball(p,V(rand(1.3,3.7),.85,rand(1.4,3)),pick([0x48783e,0x537e3f,0x376843]));
+for(let j=0;j<3;j++)tuft(p.clone().add(V(rand(-1.4,1.4),.45,rand(-1.4,1.4))),rand(.9,2.4),5)
+}
+for(let i=0;i<50;i++){
+let a=rand(-PI,PI),r=rand(11,28),h=rand(23,43),p=polar(a,r,h);
+if(Math.abs(a-.35)<.38)continue;
+tube([polar(a+.32,33,h+4),polar(a+.12,r+5,h-1),p,polar(a-.15,r-4,h+1.4)],t=>1.6*(1-t*.89),0x514332,14,8);
+for(let j=0;j<8;j++){let q=p.clone().add(V(rand(-4,4),rand(-.8,1.2),rand(-3.5,3.5)));leaf(q,V(rand(-4,4),rand(-1.5,2),rand(-4,4)),rand(.8,1.9),pick([0x72ac40,0x87bd44,0x448d46,0x5f9b42]),V(0,1,0),.23,true)}
+}
+function orchid(p,s,angle){
+let face=V(sin(angle),.05,cos(angle)),right=V(cos(angle),0,-sin(angle));
+for(let j=0;j<5;j++){
+let a=j*TAU/5+.12,dir=right.clone().multiplyScalar(sin(a)*s).add(V(0,cos(a)*s,0)).addScaledVector(face,s*.22);
+leaf(p,dir,s*(j===0?.4:.45),j%2?0xd05bb1:0xf09bcf,face,.29);
+}
+ball(p.clone().addScaledVector(face,s*.21),V(.27*s,.28*s,.23*s),0xffce51);
+leaf(p.clone().addScaledVector(face,s*.21),V(0,-.58*s,0).addScaledVector(face,.32*s),.26*s,0xc53787,face,.2)
+}
+function vine(p,len,r,flowers=false){
+let phase=rand(0,TAU),pts=[];
+const at=t=>p.clone().add(V(r*sin(t*5+phase)+.17*sin(t*13),-t*len,r*cos(t*5+phase)));
+for(let i=0;i<=10;i++)pts.push(at(i/10));tube(pts,t=>.075*(1-t*.75),0x427043,22,5,leafMat);
+for(let i=0;i<len*.85;i++){let t=(i+.3)/(len*.85),a=i*2.4+phase,q=at(t),l=rand(.39,.92);
+leaf(q,V(cos(a)*l,-l*.46,sin(a)*l),l*.3,pick([0x4b9b46,0x7ab642,0x438951]),V(0,1,0),.14);
+if(flowers&&i%3===1)orchid(q,rand(.38,.81),rand(-.8,.8))}
+if(flowers)orchid(at(1),rand(.6,1),rand(-.75,.75))
+}
+for(let i=0;i<70;i++){let a=rand(-PI,PI);if(Math.abs(a)<.15)continue;vine(polar(a,rand(15,30),rand(18,38)),rand(5,19),rand(.2,1.4),i%4===0)}
+for(let i=0;i<10;i++)vine(V(rand(4,14),rand(25,34),rand(-17,4)),rand(8,19),rand(.4,1),true);
+// The near orchid bower frames the opening vista.
+tube([V(17,23,17),V(12,18,14),V(8,16.4,13),V(5.5,17.4,13)],t=>.68*(1-.76*t),0x624733,19,8);
+for(let i=0;i<7;i++){let p=V(rand(6.2,12),rand(16.2,18.1),rand(11.8,15));vine(p,rand(2.6,6.4),.42,i%2===0);tuft(p,rand(1.5,2.9),5)}
+// Giant curled fern lookout.
+const fernPath=[V(5,3.1,32),V(3,5.6,28),V(.2,6.45,24),V(-1.35,6.08,21.3),V(-3.31,5.42,18.2),V(-5.42,5.48,15.48),V(-6.83,6.38,13.43)];
+const stemCurve=new T.CatmullRomCurve3(fernPath);
+tube(fernPath,t=>.44-.23*t,0x80a73e,42,10,leafMat);
+for(let i=0;i<22;i++){
+let t=.12+i*.039,p=stemCurve.getPoint(t),tan=stemCurve.getTangent(t),side=V(-tan.z,0,tan.x).normalize();
+let size=3.35*(.43+.67*sin(PI*t))*(1-.24*t);
+for(let sign of [-1,1]){
+let len=size*rand(.86,1.12),dir=side.clone().multiplyScalar(len*sign).addScaledVector(tan,len*.54).add(V(0,rand(-.46,.2)*len*.48,0));
+let start=p.clone().addScaledVector(tan,sign*.09);
+leaf(start,dir,len*.205,pick([0x67af39,0x75bc3e,0x94ca45,0x58a43a,0x88bd37]),V(0,1,0),.13,true);
+for(let j=1;j<6;j++){
+let u=j/6,b=start.clone().addScaledVector(dir,u).add(V(0,sin(PI*u)*len*.13,0));
+let br=tan.clone().multiplyScalar(len*.13*sin(u*PI)).addScaledVector(dir,.16);
+rod(b,b.clone().add(br),.012,0xbaca55,leafMat)
+}
+}}
+let curlPts=[fernPath[6]];
+for(let i=0;i<=42;i++){let t=i/42,a=-PI*.87-t*PI*2.32,r=2.08*(1-t*.91);curlPts.push(V(-5.02+cos(a)*r,7.25+sin(a)*r,13.23-t*.86))}
+tube(curlPts,t=>.225*(1-t*.77),0x9fc94a,74,9,leafMat);
+for(let i=2;i<28;i+=2){let p=curlPts[i],q=curlPts[i+1],d=q.clone().sub(p).normalize(),k=i/42;leaf(p,V(-d.y,d.x,-.05).multiplyScalar(.78*(1-k)).addScaledVector(d,.28),.21*(1-k),0x93ca43,V(0,0,1),.2)}
+for(let i=0;i<18;i++){let a=i*2.4,p=V(rand(-9,10),rand(2.6,4.7),rand(20,28));tuft(p,rand(1.7,3.6),6)}
+flushSurfaces();flush();
+// Soft atmospheric light shafts and mist sprites.
+function softTexture(){
+let cv=document.createElement('canvas');cv.width=cv.height=128;let cx=cv.getContext('2d'),gr=cx.createRadialGradient(64,64,0,64,64,64);
+gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(.26,'rgba(255,255,255,.64)');gr.addColorStop(.66,'rgba(255,255,255,.15)');gr.addColorStop(1,'rgba(255,255,255,0)');cx.fillStyle=gr;cx.fillRect(0,0,128,128);return new T.CanvasTexture(cv)
+}
+const soft=softTexture(),mists=[];
+function sprite(p,s,color,opacity,add=false){
+let m=new T.SpriteMaterial({map:soft,color,transparent:true,opacity,depthWrite:false,blending:add?T.AdditiveBlending:T.NormalBlending});
+let sp=new T.Sprite(m);sp.position.copy(p);sp.scale.set(s,s,1);scene.add(sp);return sp
+}
+for(let i=0;i<29;i++){let y=rand(-11.9,-7.5),p=V(fallX+rand(-3.7,3.7),y,fallZ+rand(-3,3));let sp=sprite(p,rand(3,7),0xb7f6e8,rand(.13,.34));mists.push([sp,p,rnd()*TAU])}
+sprite(V(10,29,-30),37,0xfff1ae,.58,true);sprite(V(4,18,-19),22,0xffdf96,.18,true);
+function shaft(a,b,w,opacity){
+let g=new T.PlaneGeometry(1,1),d=b.clone().sub(a),axis=V(1,.08,.25);
+let pos=g.attributes.position;
+for(let i=0;i<pos.count;i++){let u=g.attributes.uv.getX(i),t=g.attributes.uv.getY(i),p=a.clone().lerp(b,t).addScaledVector(axis,(u-.5)*w*(.3+t));pos.setXYZ(i,p.x,p.y,p.z)}
+let m=new T.ShaderMaterial({uniforms:{alpha:{value:opacity}},side:T.DoubleSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+vertexShader:`varying vec2 v;void main(){v=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+fragmentShader:`varying vec2 v;uniform float alpha;void main(){float f=pow(sin(3.14159*v.x),1.7)*pow(sin(3.14159*v.y),.65);gl_FragColor=vec4(.97,.9,.44,alpha*f);}`});
+scene.add(new T.Mesh(g,m))
+}
+for(let i=0;i<12;i++){let p=V(rand(6,15),rand(29,42),rand(-34,-24));shaft(p,p.clone().add(V(rand(-19,-9),-44,rand(24,35))),rand(1.5,7),rand(.024,.066))}
+// Bees with striped velvet bodies, amber pollen hampers and fluttering wings.
+const mats=new Map();
+function material(c,rough=.62){
+let k=c+'-'+rough;if(!mats.has(k))mats.set(k,new T.MeshStandardMaterial({color:c,roughness:rough}));return mats.get(k)
+}
+const wingMat=new T.MeshPhysicalMaterial({color:0xc6f8ef,transparent:true,opacity:.52,roughness:.24,metalness:.04,side:T.DoubleSide,depthWrite:false});
+const eyeGlint=new T.MeshBasicMaterial({color:0xfff8d2});
+function mesh(parent,geo,mat,p,s,rot){
+let m=new T.Mesh(geo,mat);m.position.copy(p);m.scale.copy(s);if(rot)m.rotation.set(rot.x,rot.y,rot.z);m.castShadow=!mat.transparent;m.receiveShadow=true;parent.add(m);return m
+}
+function ell(parent,p,s,c,rot){return mesh(parent,unitSphere,typeof c==='object'?c:material(c),p,s,rot)}
+function localRod(parent,a,b,r,c){
+let d=b.clone().sub(a),m=mesh(parent,unitCylinder,material(c),a.clone().lerp(b,.5),V(r,d.length(),r));m.quaternion.setFromUnitVectors(V(0,1,0),d.normalize());return m
+}
+const bees=[];
+function bee(pos,size,phase,route){
+let g=new T.Group();scene.add(g);g.scale.setScalar(size);g.position.copy(pos);
+const brown=0x352828,gold=0xffbd28;
+ell(g,V(.12,.04,0),V(.98,.685,.69),brown);
+for(let i=0;i<3;i++){
+let x=[-.34,.22,.71][i],r=[.665,.705,.565][i];
+ell(g,V(x,.045,0),V([.235,.24,.20][i],r,r*.99),i===2?0xeaa22b:gold)
+}
+ell(g,V(-.81,.12,0),V(.57,.58,.57),0x463131);
+ell(g,V(-.68,.37,0),V(.45,.35,.56),0xeaa42c);
+for(let sign of [-1,1]){
+ell(g,V(-1.14,.24,.347*sign),V(.182,.242,.148),0x1b2230);
+ell(g,V(-1.235,.33,.434*sign),V(.064,.068,.048),eyeGlint);
+ell(g,V(-1.15,.15,.47*sign),V(.024,.023,.023),eyeGlint);
+let p=V(-.94,.52,sign*.21),q=V(-1.16,.89,sign*.34),e=V(-1.36,.97,sign*.43);
+localRod(g,p,q,.026,brown);localRod(g,q,e,.021,brown);ell(g,e,V(.064,.069,.064),brown);
+for(let j=0;j<3;j++){let x=-.55+j*.49,a=V(x,-.24,.39*sign),b=V(x-.09,-.58,.65*sign),d=V(x+.14,-.76,.64*sign);localRod(g,a,b,.052,brown);localRod(g,b,d,.042,brown)}
+}
+ell(g,V(-1.33,-.017,0),V(.1,.08,.1),0x704032);
+const wings=[];
+for(let sign of [-1,1]){
+let hinge=new T.Group();hinge.position.set(-.18,.52,.25*sign);g.add(hinge);wings.push(hinge);
+for(let j=0;j<2;j++){
+let w=ell(hinge,V(.18+j*.45,.05,sign*(.7-j*.15)),V(.45-j*.08,.042,.86-j*.19),wingMat,V(0,sign*(.32+j*.29),0));w.castShadow=false
+}
+localRod(hinge,V(0,0,0),V(.43,.025,1.34*sign),.014,0xc7ebdb);
+localRod(hinge,V(0,0,0),V(.85,.025,.79*sign),.012,0xc7ebdb)
+}
+for(let k of [-1,1]){localRod(g,V(.51,-.28,.52*k),V(.35,-1.03,.46*k),.029,0x9b692f);localRod(g,V(-.22,-.31,.54*k),V(-.3,-1.03,.46*k),.029,0x93602b)}
+const basketGeo=new T.CylinderGeometry(.53,.37,.56,16);
+mesh(g,basketGeo,material(0xb97830),V(.04,-1.22,0),V(1,1,.85));
+for(let i=0;i<4;i++){
+let hoop=new T.Mesh(new T.TorusGeometry(.393+i*.045,.029,5,18),material(i===3?0x754624:0xe3aa4d));hoop.rotation.x=PI/2;hoop.position.set(.04,-1.46+i*.151,0);hoop.scale.y=.85;g.add(hoop)
+}
+for(let i=0;i<11;i++){let a=i*2.4,r=rand(.08,.38);ell(g,V(.04+cos(a)*r,-.936+rand(-.02,.14),sin(a)*r*.8),V(.14,.125,.134),pick([0xffc32e,0xf9a623,0xffdb48]))}
+bees.push({g,pos,phase,route,wings,size})
+}
+bee(V(4.15,9.25,16.1),1.02,.2,0);
+bee(V(-8.5,8.6,6),.79,2,1);
+bee(V(.4,4.3,2),.55,4,2);
+bee(V(8.7,6.7,-4),.69,1.1,3);
+bee(V(-12,1.3,2.7),.56,4.3,4);
+bee(V(-1.5,14,-7),.64,4.7,5);
+bee(V(6,-4,7),.71,5.3,6);
+bee(V(9,17,-12),.7,3.7,7);
+bee(V(-9,20,6),.76,1,8);
+// Distant migrating birds hovering around the bark fissure.
+const birds=[];
+for(let i=0;i<31;i++){
+let g=new T.Group();scene.add(g);let p=V(rand(2,18),rand(19,39),rand(-39,-23)),s=rand(.35,.79);g.position.copy(p);g.scale.setScalar(s);ell(g,V(),V(.42,.18,.18),0x283e3e);
+let wings=[];for(let k of [-1,1]){
+let h=new T.Group();g.add(h);wings.push(h);
+ell(h,V(.06,0,k*.51),V(.32,.051,.64),0x304a4a,V(0,k*.33,0));
+ell(h,V(.24,0,k*1.05),V(.19,.038,.49),0x233c40,V(0,k*.58,0))}
+birds.push({g,p,wings,phase:rnd()*TAU})
+}
+// Pollen and spray.
+function particles(count,kind){
+let geo=new T.BufferGeometry(),pos=new Float32Array(count*3),data=[];
+for(let i=0;i<count;i++){
+let p=kind?V(fallX+rand(-2.5,2.5),rand(basin,lip),fallZ+rand(-2.4,2.4)):V(rand(-27,27),rand(-12,31),rand(-28,28));
+data.push([p,rand(.35,1.55),rand(0,TAU)]);pos.set(p.toArray(),i*3)}
+geo.setAttribute('position',new T.BufferAttribute(pos,3));
+let mat=new T.PointsMaterial({map:soft,color:kind?0xe1ffff:0xffe07b,size:kind?.19:.135,transparent:true,opacity:kind?.78:.88,depthWrite:false,blending:T.AdditiveBlending});
+let points=new T.Points(geo,mat);scene.add(points);return{points,data,pos,kind}
+}
+let dust=particles(1050,false),spray=particles(470,true);
+function moveParticles(sys,time){
+let {points,data,pos,kind}=sys;
+for(let i=0;i<data.length;i++){
+let [p,s,a]=data[i];if(kind){pos[i*3]=p.x+.22*sin(time*3+a);pos[i*3+1]=basin+((p.y-basin-time*7*s)%(lip-basin)+(lip-basin))%(lip-basin);pos[i*3+2]=p.z+.24*cos(time*2.7+a)}
+else{pos[i*3]=p.x+.49*sin(time*.33*s+a);pos[i*3+1]=p.y+.68*sin(time*.42*s+a);pos[i*3+2]=p.z+.57*cos(time*.24*s+a)}}
+points.geometry.attributes.position.needsUpdate=true
+}
+// Free, in-place camera look and heading-relative flight.
+const canvas=renderer.domElement,keys=new Set();
+let pointer=null,lastX=0,lastY=0;
+canvas.addEventListener('pointerdown',e=>{
+if(pointer!==null||e.button!==0||!e.isPrimary)return;
+pointer=e.pointerId;lastX=e.clientX;lastY=e.clientY;canvas.setPointerCapture(pointer)
+});
+canvas.addEventListener('pointermove',e=>{
+if(pointer!==e.pointerId)return;
+let dx=e.clientX-lastX,dy=e.clientY-lastY;lastX=e.clientX;lastY=e.clientY;
+yaw-=dx*.0035;pitch=Math.max(-1.54,Math.min(1.54,pitch-dy*.0035));camera.rotation.set(pitch,yaw,0,'YXZ')
+});
+function stop(e){if(e.pointerId!==pointer)return;let id=pointer;pointer=null;if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id)}
+canvas.addEventListener('pointerup',stop);canvas.addEventListener('pointercancel',stop);canvas.addEventListener('lostpointercapture',stop);
+window.addEventListener('keydown',e=>{if(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)){keys.add(e.code);e.preventDefault()}});
+window.addEventListener('keyup',e=>keys.delete(e.code));
+window.addEventListener('blur',()=>{keys.clear();if(pointer!==null){let id=pointer;pointer=null;if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id)}});
+window.addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setPixelRatio(Math.min(devicePixelRatio,1.65));renderer.setSize(innerWidth,innerHeight)});
+const clock=new T.Clock();let time=0;
+function animate(){
+requestAnimationFrame(animate);let dt=Math.min(clock.getDelta(),.05);time+=dt;clockUniform.value=time;
+let forward=Number(keys.has('KeyW'))-Number(keys.has('KeyS')),right=Number(keys.has('KeyD'))-Number(keys.has('KeyA')),up=Number(keys.has('KeyE'))-Number(keys.has('KeyQ'));
+let move=V(-sin(yaw)*forward+cos(yaw)*right,up,-cos(yaw)*forward-sin(yaw)*right);
+if(move.lengthSq()>0)camera.position.addScaledVector(move.normalize(),dt*6.65);
+for(let b of bees){
+let {g,pos,phase,route,wings}=b,t=time*(route===0?.34:.24+route*.009)+phase;
+if(route===0){g.position.set(pos.x+.94*sin(t),pos.y+.36*sin(time*1.59)+.16*cos(t),pos.z+.54*sin(t*.89));g.rotation.y=.46+.34*sin(t*.93)}
+else{let range=route===1?3.1:4.8;g.position.set(pos.x+range*sin(t),pos.y+.71*cos(t*1.8)+.24*sin(time*2.1+phase),pos.z+2.25*cos(t));g.rotation.y=Math.atan2(-2.25*sin(t),-range*cos(t))}
+g.rotation.z=.085*sin(time*1.9+phase);g.rotation.x=.06*cos(time*2+phase);
+wings[0].rotation.x=.28+.68*sin(time*30+phase);wings[1].rotation.x=-wings[0].rotation.x
+}
+for(let b of birds){let t=time*.26+b.phase;b.g.position.set(b.p.x+4.2*sin(t),b.p.y+.65*sin(t*2),b.p.z+2*cos(t));b.g.rotation.y=Math.atan2(2*sin(t),4.2*cos(t));b.wings[0].rotation.x=.21+.55*sin(time*5.3+b.phase);b.wings[1].rotation.x=-b.wings[0].rotation.x}
+for(let [sp,p,a] of mists){sp.position.x=p.x+.75*sin(time*.55+a);sp.position.y=p.y+.49*cos(time*.64+a)}
+moveParticles(dust,time);moveParticles(spray,time);
+renderer.render(scene,camera)
+}
+animate();
+})();
+</script>
+</body>
+</html>
